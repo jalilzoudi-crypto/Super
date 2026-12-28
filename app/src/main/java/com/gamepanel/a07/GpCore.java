@@ -187,48 +187,71 @@ final class GpCore {
         return (Process) m.invoke(null, cmd, null, null);
     }
 
-    /**
-     * Ferme les applications utilisateur inutilisées avec « am kill ».
-     * Ne touche ni aux applications système, ni à l'app en cours, ni aux apps du panneau,
-     * ni à l'accueil, au clavier par défaut ou à Shizuku. Renvoie un message pour l'utilisateur.
-     */
+    /** Force l'arrêt de toutes les apps sauf celles indispensables et le jeu. */
     static String optimize(Context c) {
-        if (!hasUsageAccess(c)) return "Autorise d'abord l'accès à l'utilisation.";
-        if (!Shizuku.pingBinder()) return "Shizuku n'est pas démarré.";
+        return optimize(c, hasUsageAccess(c) ? lastOtherForeground(c, OPTIMIZE_WINDOW_MS) : null);
+    }
+
+    static String optimize(Context c, String game) {
         try {
-            if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
-                return "Autorise Game Panel A07 dans Shizuku.";
+            if (!Shizuku.pingBinder()) return "Shizuku n'est pas démarré.";
+            if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) return "Autorise l'app dans Shizuku.";
+            Set<String> keep = new HashSet<>();
+            keep.add(c.getPackageName());
+            keep.add(SHIZUKU_PKG);
+            keep.add(defaultHome(c));
+            keep.add(defaultKeyboard(c));
+            if (game != null) keep.add(game);
+            Set<String> launchable = new HashSet<>();
+            for (AppItem a : launchableApps(c)) launchable.add(a.pkg);
+            StringBuilder cmd = new StringBuilder();
+            int count = 0;
+            for (ApplicationInfo ai : c.getPackageManager().getInstalledApplications(0)) {
+                String p = ai.packageName;
+                boolean system = (ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
+                if (keep.contains(p) || !p.matches("[A-Za-z0-9._]+")) continue;
+                // Système : seulement les apps visibles, jamais téléphone, SMS, horloge, réglages, services Google
+                if (system && (!launchable.contains(p) || p.matches(
+                        ".*(dialer|phone|telecom|messaging|clock|settings|systemui|\\.gms|vending).*"))) continue;
+                cmd.append("am force-stop ").append(p).append("; ");
+                count++;
             }
+            cmd.append("am kill-all");
+            newShizukuProcess(new String[]{"sh", "-c", cmd.toString()}).waitFor();
+            return count + " applications fermées";
         } catch (Exception e) {
-            return "Shizuku indisponible.";
+            return "Échec du boost : " + e.getMessage();
         }
+    }
 
-        Set<String> keep = floatingSet(c);
-        keep.add(c.getPackageName());
-        keep.add(SHIZUKU_PKG);
-        keep.add(defaultHome(c));
-        keep.add(defaultKeyboard(c));
-        String inUse = lastOtherForeground(c, OPTIMIZE_WINDOW_MS);
-        if (inUse != null) keep.add(inUse);
+    static long freeMb(Context c) {
+        android.app.ActivityManager.MemoryInfo m = new android.app.ActivityManager.MemoryInfo();
+        ((android.app.ActivityManager) c.getSystemService(Context.ACTIVITY_SERVICE)).getMemoryInfo(m);
+        return m.availMem / 1048576L;
+    }
 
-        StringBuilder cmd = new StringBuilder();
-        int count = 0;
-        for (ApplicationInfo ai : c.getPackageManager().getInstalledApplications(0)) {
-            String pkg = ai.packageName;
-            boolean system = (ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
-            if (system || keep.contains(pkg) || !pkg.matches("[A-Za-z0-9._]+")) continue;
-            cmd.append("am kill ").append(pkg).append(" >/dev/null 2>&1; ");
-            count++;
-        }
-        if (count == 0) return "Aucune application à fermer.";
+    private static long lastTotal, lastIdle;
 
+    /** {CPU %, GPU %} lus via Shizuku ; -1 si illisible sur ce téléphone. */
+    static int[] load() {
+        int[] r = {-1, -1};
         try {
-            Process p = newShizukuProcess(new String[]{"sh", "-c", cmd.toString()});
+            Process p = newShizukuProcess(new String[]{"sh", "-c", "head -n1 /proc/stat; "
+                    + "cat /sys/kernel/ged/hal/gpu_utilization 2>/dev/null || "
+                    + "cat /sys/class/misc/mali0/device/utilization 2>/dev/null || "
+                    + "cat /sys/class/kgsl/kgsl-3d0/gpu_busy_percentage 2>/dev/null"});
+            BufferedReader in = new BufferedReader(new InputStreamReader(p.getInputStream()));
+            String[] f = in.readLine().trim().split("\\s+");
+            long total = 0;
+            for (int i = 1; i < Math.min(f.length, 9); i++) total += Long.parseLong(f[i]);
+            long idle = Long.parseLong(f[4]) + Long.parseLong(f[5]);
+            if (lastTotal > 0 && total > lastTotal) r[0] = (int) (100 - 100 * (idle - lastIdle) / (total - lastTotal));
+            lastTotal = total;
+            lastIdle = idle;
+            String gpu = in.readLine();
+            if (gpu != null) r[1] = Integer.parseInt(gpu.trim().split("[ %]+")[0]);
             p.waitFor();
-        } catch (Exception e) {
-            return "Échec de l'optimisation : " + e.getMessage();
-        }
-        return "Commande envoyée pour " + count + " applications en arrière-plan. "
-                + "L'app en cours et celles du panneau sont conservées.";
+        } catch (Exception ignored) { }
+        return r;
     }
 }

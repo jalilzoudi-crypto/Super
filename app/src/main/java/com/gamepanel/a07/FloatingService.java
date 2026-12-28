@@ -136,18 +136,19 @@ public class FloatingService extends Service {
 
     private void buildBubble() {
         bubble = new TextView(this);
-        bubble.setText("GP");
+        bubble.setText("❯");
         bubble.setTextSize(13);
         bubble.setTextColor(Color.WHITE);
         bubble.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         bubble.setGravity(Gravity.CENTER);
         GradientDrawable round = new GradientDrawable();
-        round.setShape(GradientDrawable.OVAL);
-        round.setColor(PURPLE);
+        round.setColor(0xCC10111A);
+        round.setCornerRadius(dp(18));
+        round.setStroke(dp(2), 0xff22D3EE);
         bubble.setBackground(round);
 
         int size = dp(52);
-        bubbleLp = new WindowManager.LayoutParams(size, size,
+        bubbleLp = new WindowManager.LayoutParams(dp(28), size + dp(24),
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT);
         bubbleLp.gravity = Gravity.TOP | Gravity.START;
@@ -199,10 +200,28 @@ public class FloatingService extends Service {
         p.setPadding(dp(12), dp(12), dp(12), dp(12));
         GradientDrawable card = new GradientDrawable();
         card.setColor(BG);
-        card.setCornerRadius(dp(16));
+        card.setCornerRadius(dp(20));
+        card.setStroke(dp(1), 0xff22D3EE);
         p.setBackground(card);
 
         p.addView(text("Game Panel", 15, Color.WHITE, true));
+        LinearLayout rings = new LinearLayout(this);
+        Fx.Ring cpu = new Fx.Ring(this, "CPU");
+        Fx.Ring gpu = new Fx.Ring(this, "GPU");
+        rings.addView(cpu, new LinearLayout.LayoutParams(0, dp(100), 1));
+        rings.addView(gpu, new LinearLayout.LayoutParams(0, dp(100), 1));
+        p.addView(rings, lp(8, 0));
+        new Thread(() -> {
+            try {
+                Thread.sleep(200);
+                do {
+                    int[] l = GpCore.load();
+                    main.post(() -> { cpu.set(l[0]); gpu.set(l[1]); });
+                    Thread.sleep(1000);
+                } while (running && p.isAttachedToWindow());
+            } catch (InterruptedException ignored) { }
+        }).start();
+
         p.addView(text("Apps du panneau", 12, MUTED, false), lp(8, 6));
 
         Set<String> floating = GpCore.floatingSet(this);
@@ -221,7 +240,7 @@ public class FloatingService extends Service {
             hidePanel();
             startPicker(PickerActivity.MODE_FLOATING);
         }), lp(6, 6));
-        p.addView(button("OPTIMISER", () -> {
+        p.addView(button("⚡ BOOST", () -> {
             hidePanel();
             optimizeAsync();
         }), lp(0, 6));
@@ -293,11 +312,12 @@ public class FloatingService extends Service {
     }
 
     private void optimizeAsync() {
-        toast("Optimisation en cours…");
-        new Thread(() -> {
-            String msg = GpCore.optimize(this);
-            main.post(() -> toast(msg));
-        }).start();
+        Fx.Boost b = new Fx.Boost(this);
+        WindowManager.LayoutParams l = new WindowManager.LayoutParams(-1, -1,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT);
+        wm.addView(b, l);
+        b.start(fg, () -> wm.removeView(b));
     }
 
     private void removeGame(String pkg) {
